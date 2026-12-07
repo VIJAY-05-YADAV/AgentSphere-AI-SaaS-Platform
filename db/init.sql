@@ -1,0 +1,23 @@
+CREATE EXTENSION IF NOT EXISTS vector;
+CREATE EXTENSION IF NOT EXISTS pgcrypto;
+CREATE TABLE IF NOT EXISTS tenants (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), name TEXT NOT NULL, plan TEXT NOT NULL DEFAULT 'Starter', monthly_limit BIGINT NOT NULL DEFAULT 100000, created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS users (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, email TEXT UNIQUE NOT NULL, password_hash TEXT NOT NULL, role TEXT NOT NULL CHECK(role IN ('owner','builder','operator','auditor','platform_admin')), created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS agents (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID NOT NULL REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, description TEXT DEFAULT '', model TEXT DEFAULT 'mock-small', system_prompt TEXT DEFAULT '', status TEXT DEFAULT 'Draft', created_at TIMESTAMPTZ DEFAULT now(), updated_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS prompt_versions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), agent_id UUID REFERENCES agents(id) ON DELETE CASCADE, version INT NOT NULL, content TEXT NOT NULL, created_at TIMESTAMPTZ DEFAULT now(), UNIQUE(agent_id,version));
+CREATE TABLE IF NOT EXISTS tools (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, description TEXT DEFAULT '', endpoint TEXT DEFAULT '', enabled BOOLEAN DEFAULT false, allowed_roles TEXT[] DEFAULT ARRAY['owner','builder'], created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS knowledge_sources (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, mime_type TEXT, status TEXT DEFAULT 'Queued', content TEXT DEFAULT '', chunks JSONB DEFAULT '[]', created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS workflows (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, name TEXT NOT NULL, description TEXT DEFAULT '', steps JSONB DEFAULT '[]', status TEXT DEFAULT 'Draft', created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS executions (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, agent_id UUID REFERENCES agents(id) ON DELETE SET NULL, workflow_id UUID REFERENCES workflows(id) ON DELETE SET NULL, input TEXT, output TEXT, status TEXT DEFAULT 'queued', tokens INT DEFAULT 0, cost NUMERIC(12,6) DEFAULT 0, trace JSONB DEFAULT '[]', idempotency_key TEXT, created_at TIMESTAMPTZ DEFAULT now(), UNIQUE(tenant_id,idempotency_key));
+CREATE TABLE IF NOT EXISTS approvals (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, execution_id UUID REFERENCES executions(id) ON DELETE CASCADE, requested_by UUID REFERENCES users(id), status TEXT DEFAULT 'pending', comment TEXT, created_at TIMESTAMPTZ DEFAULT now(), decided_at TIMESTAMPTZ);
+CREATE TABLE IF NOT EXISTS api_keys (id UUID PRIMARY KEY DEFAULT gen_random_uuid(), tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, label TEXT NOT NULL, key_hash TEXT NOT NULL, scopes TEXT[] DEFAULT ARRAY['agents:read'], created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS audit_logs (id BIGSERIAL PRIMARY KEY, tenant_id UUID, user_id UUID, action TEXT NOT NULL, resource TEXT, metadata JSONB DEFAULT '{}', created_at TIMESTAMPTZ DEFAULT now());
+CREATE TABLE IF NOT EXISTS usage_events (id BIGSERIAL PRIMARY KEY, tenant_id UUID REFERENCES tenants(id) ON DELETE CASCADE, execution_id UUID REFERENCES executions(id) ON DELETE SET NULL, tokens INT DEFAULT 0, cost NUMERIC(12,6) DEFAULT 0, created_at TIMESTAMPTZ DEFAULT now());
+CREATE INDEX IF NOT EXISTS idx_agents_tenant ON agents(tenant_id); CREATE INDEX IF NOT EXISTS idx_exec_tenant_date ON executions(tenant_id,created_at DESC); CREATE INDEX IF NOT EXISTS idx_knowledge_tenant ON knowledge_sources(tenant_id);
+INSERT INTO tenants(id,name,plan,monthly_limit) VALUES ('11111111-1111-4111-8111-111111111111','Acme AI Studio','Growth',2000000) ON CONFLICT DO NOTHING;
+
+-- Additional operational indexes for common tenant-scoped access patterns
+CREATE INDEX IF NOT EXISTS idx_workflows_tenant_created ON workflows(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_tools_tenant_created ON tools(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_approvals_tenant_status ON approvals(tenant_id, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_usage_tenant_month ON usage_events(tenant_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_audit_tenant_created ON audit_logs(tenant_id, created_at DESC);
